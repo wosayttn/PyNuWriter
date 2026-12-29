@@ -722,12 +722,19 @@ class UsbTransport:
                                   data_or_wLength=b"", timeout=self.timeout)
         self.log("CONTROL OUT completed")
 
-    def send_chunks(self, data):
+    def send_chunks(self, data, allow_final_disconnect=False):
         with TransferProgress("Download", len(data)) as progress:
             for offset in range(0, len(data), TRANSFER_SIZE):
                 chunk = data[offset:offset + TRANSFER_SIZE]
-                self.write(chunk)
-                self.expect(len(chunk))
+                is_last = (offset + len(chunk) == len(data))
+                try:
+                    self.write(chunk)
+                    self.expect(len(chunk))
+                except (OSError, NuWriterError):
+                    if is_last and allow_final_disconnect:
+                        progress.update(len(data))
+                        break
+                    raise
                 progress.update(offset + len(chunk))
             progress.complete()
 
@@ -2408,6 +2415,7 @@ class Ma35Writer:
         self.transport.write(self.config.user_info())
         self.info = dict(zip(MA35_INFO_FIELDS, MA35_INFO_STRUCT.unpack(self.transport.read(MA35_INFO_STRUCT.size))))
         self.transport.read_word()
+        time.sleep(0.5)
         expected = Ma35Protocol.expected_pdid(self.config) if self.config.ini.has_option("DDR", "ddr") else None
         actual = self.info["pdid"]
         if expected not in {None, 0} and actual != 0 and expected != actual:
@@ -2486,14 +2494,20 @@ class Ma35Writer:
             print(f"MA35 SDRAM download: {len(data)} bytes at 0x{start:x}, execute={option == Ma35Protocol.EXECUTE}", flush=True)
         self.command(start, len(data), Ma35Protocol.WRITE, option)
         stage = "data transfer"
+        is_ram_exec = (self.config.mode == "SDRAM" and option == Ma35Protocol.EXECUTE)
         try:
-            self.transport.send_chunks(data)
+            self.transport.send_chunks(data, allow_final_disconnect=is_ram_exec)
             stage = "completion acknowledgement"
-            self.transport.read_word()
+            status = self.transport.read_word()
+            if self.config.mode != "SDRAM" and status == 0xFFFF:
+                raise NuWriterError(f"device reported write failure (status=0x{status:08x})")
         except (OSError, NuWriterError) as error:
+            if is_ram_exec and stage == "completion acknowledgement":
+                return
             raise NuWriterError(f"MA35 {self.config.mode} write at 0x{start:x} "
                                 f"(length={len(data)}, option={option}): {stage} failed: {error}") from error
         if self.config.operation == "program_verify":
+            time.sleep(1)
             self.command(start, len(data), Ma35Protocol.READ)
             offset = 0
             for actual in self.receive(len(data)):
@@ -2551,7 +2565,9 @@ class Ma35Writer:
                     records = Ma35Protocol.validate_pack(image.data)
                     for start, kind, payload in records:
                         self.validate_range(start, len(payload))
-                    for start, kind, payload in records:
+                    for index, (start, kind, payload) in enumerate(records):
+                        if index > 0:
+                            time.sleep(1)
                         self.program(start, payload, kind)
                 else:
                     self.program(image.image.offset, image.data, getattr(self.config, "ma35_option", 0))

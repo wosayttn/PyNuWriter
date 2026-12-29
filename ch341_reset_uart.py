@@ -51,7 +51,7 @@ def find_ch341_port():
     for port in serial.tools.list_ports.comports():
         desc = (port.description or "").upper()
         hwid = (port.hwid or "").upper()
-        if "CH341" in desc or "VID:PID=1A86" in hwid:
+        if "CH341" in desc or "VID:PID=1A86:5523" in hwid or "VID:PID=1A86:7523" in hwid:
             return port.device
     return None
 
@@ -64,7 +64,7 @@ def list_ports():
         desc = (port.description or "").upper()
         hwid = (port.hwid or "").upper()
         mark = ""
-        if "CH341" in desc or "VID:PID=1A86" in hwid:
+        if "CH341" in desc or "VID:PID=1A86:5523" in hwid or "VID:PID=1A86:7523" in hwid:
             mark = "   <-- CH341"
             found = True
         print(f"  {port.device}: {port.description}{mark}")
